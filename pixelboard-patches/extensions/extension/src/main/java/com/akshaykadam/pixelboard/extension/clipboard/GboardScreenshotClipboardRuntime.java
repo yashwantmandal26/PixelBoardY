@@ -5,6 +5,7 @@ import android.content.Context;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Bundle;
 import android.os.Environment;
 import android.os.FileObserver;
 import android.os.SystemClock;
@@ -27,6 +28,8 @@ public final class GboardScreenshotClipboardRuntime {
     private static final long RECENT_CAPTURE_MS = 60_000;
     private static final long DUPLICATE_WINDOW_MS = 15_000;
     private static final int RECENT_IMPORT_LIMIT = 64;
+    private static final int CATCH_UP_QUERY_LIMIT = 8;
+    private static final long CATCH_UP_RETRY_MS = 400;
     private static final long[] PUBLISH_RETRY_MS = {100, 250, 500, 1_000};
     private static final String[] SCREENSHOT_DIRECTORIES = {
         "Pictures/Screenshots", "DCIM/Screenshots", "Screenshots"
@@ -52,6 +55,7 @@ public final class GboardScreenshotClipboardRuntime {
         ScreenshotMonitor next = new ScreenshotMonitor(context.getApplicationContext(), observer);
         monitor = next;
         WORKER.execute(next::refreshDirectories);
+        WORKER.execute(next::catchUp);
     }
 
     public static synchronized void stopWatching(ContentObserver observer) {
@@ -60,6 +64,15 @@ public final class GboardScreenshotClipboardRuntime {
             monitor = null;
             WORKER.execute(current::close);
         }
+    }
+
+    static boolean catchUpOnInputStart(ContentObserver observer) {
+        ScreenshotMonitor current = monitor;
+        if (current == null || current.observer != observer) {
+            return false;
+        }
+        WORKER.execute(current::catchUp);
+        return true;
     }
 
     public static boolean shouldImport(Context context, Uri uri, String path) {
@@ -75,7 +88,7 @@ public final class GboardScreenshotClipboardRuntime {
             // The media row may disappear or photo access may be revoked while the callback is queued.
             return false;
         }
-        return rememberImport(uri, path);
+        return rememberImport(uri);
     }
 
     static boolean isRecentScreenshot(String directory, String name, long dateAddedSeconds,
@@ -120,11 +133,14 @@ public final class GboardScreenshotClipboardRuntime {
     }
 
     // The native observer may deliver its own notification for the same row several seconds later.
-    private static synchronized boolean rememberImport(Uri uri, String path) {
+    private static synchronized boolean rememberImport(Uri uri) {
         long now = SystemClock.elapsedRealtime();
-        String key = path + '\n' + uri.getLastPathSegment();
+        String key = uri.getLastPathSegment();
+        if (key == null) {
+            return false;
+        }
         Long previous = RECENT_IMPORTS.get(key);
-        if (previous != null && now - previous < DUPLICATE_WINDOW_MS) {
+        if (previous != null && now - previous < RECENT_CAPTURE_MS) {
             return false;
         }
         RECENT_IMPORTS.remove(key);
@@ -137,12 +153,18 @@ public final class GboardScreenshotClipboardRuntime {
         return true;
     }
 
+    private static synchronized boolean wasRecentlyImported(Uri uri) {
+        Long importedAt = RECENT_IMPORTS.get(uri.getLastPathSegment());
+        return importedAt != null && SystemClock.elapsedRealtime() - importedAt < RECENT_CAPTURE_MS;
+    }
+
     private static final class ScreenshotMonitor {
         private final Context context;
         private final ContentObserver observer;
         private final File root = Environment.getExternalStorageDirectory();
         private final Map<String, FileObserver> directories = new HashMap<>();
         private final Map<String, Long> pending = new HashMap<>();
+        private long nextCatchUpAt;
 
         ScreenshotMonitor(Context context, ContentObserver observer) {
             this.context = context;
@@ -167,6 +189,56 @@ public final class GboardScreenshotClipboardRuntime {
             for (String directory : SCREENSHOT_DIRECTORIES) {
                 watchDirectory(directory, true);
             }
+        }
+
+        void catchUp() {
+            long now = SystemClock.elapsedRealtime();
+            if (monitor != this || now < nextCatchUpAt) {
+                return;
+            }
+            nextCatchUpAt = now + CATCH_UP_RETRY_MS;
+            if (!dispatchLatestScreenshot()) {
+                WORKER.schedule(this::dispatchLatestScreenshot, CATCH_UP_RETRY_MS, TimeUnit.MILLISECONDS);
+            }
+        }
+
+        private boolean dispatchLatestScreenshot() {
+            if (monitor != this) {
+                return false;
+            }
+            long now = System.currentTimeMillis();
+            Bundle query = new Bundle();
+            query.putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                    Media.RELATIVE_PATH + " IN (?, ?, ?) AND " + Media.DATE_ADDED + " >= ? AND "
+                            + Media.IS_PENDING + " = 0");
+            query.putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    new String[] {SCREENSHOT_DIRECTORIES[0] + "/", SCREENSHOT_DIRECTORIES[1] + "/",
+                            SCREENSHOT_DIRECTORIES[2] + "/", Long.toString((now - RECENT_CAPTURE_MS) / 1_000)});
+            query.putStringArray(android.content.ContentResolver.QUERY_ARG_SORT_COLUMNS,
+                    new String[] {Media.DATE_ADDED, Media._ID});
+            query.putInt(android.content.ContentResolver.QUERY_ARG_SORT_DIRECTION,
+                    android.content.ContentResolver.QUERY_SORT_DIRECTION_DESCENDING);
+            query.putInt(android.content.ContentResolver.QUERY_ARG_LIMIT, CATCH_UP_QUERY_LIMIT);
+
+            try (Cursor cursor = context.getContentResolver().query(Media.EXTERNAL_CONTENT_URI,
+                    new String[] {Media._ID, Media.RELATIVE_PATH, Media.DISPLAY_NAME, Media.DATE_ADDED, Media.DATE_TAKEN},
+                    query, null)) {
+                for (int i = 0; cursor != null && i < CATCH_UP_QUERY_LIMIT && cursor.moveToNext(); i++) {
+                    if (!isRecentScreenshot(cursor.getString(1), cursor.getString(2), cursor.getLong(3),
+                            cursor.getLong(4), now)) {
+                        continue;
+                    }
+                    Uri uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, cursor.getLong(0));
+                    // The suggestion is for the newest capture. Never bring back an older one.
+                    if (monitor == this && !wasRecentlyImported(uri)) {
+                        observer.dispatchChange(false, uri);
+                    }
+                    return true;
+                }
+            } catch (RuntimeException ignored) {
+                // Media access can change while the keyboard is starting.
+            }
+            return false;
         }
 
         private void watchDirectory(String directory, boolean screenshotDirectory) {

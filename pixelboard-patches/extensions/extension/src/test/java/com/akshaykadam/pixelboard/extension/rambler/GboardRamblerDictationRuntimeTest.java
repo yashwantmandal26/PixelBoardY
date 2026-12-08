@@ -119,6 +119,36 @@ public final class GboardRamblerDictationRuntimeTest {
     }
 
     @Test
+    public void emptyStoppedSessionDoesNotReadTheNextEditor() {
+        class StoppedExtension extends FakeExtension {
+            boolean editorLookedUp;
+
+            StoppedExtension() {
+                super("", "", "", "com.openai.chatgpt");
+            }
+
+            public Object w() {
+                editorLookedUp = true;
+                return null;
+            }
+        }
+        StoppedExtension extension = new StoppedExtension();
+        FakeAction action = new FakeAction();
+        action.c = 4;
+        action.d = "Test dictated question";
+        FakeSpan span = new FakeSpan();
+        span.c = "Test generated answer";
+        span.j = action;
+        FakeProto proto = new FakeProto();
+        proto.b = Collections.singletonList(span);
+
+        GboardRamblerDictationRuntime.filterVoiceText(extension, proto);
+
+        Assert.assertFalse(extension.editorLookedUp);
+        Assert.assertEquals("Test dictated question", span.c);
+    }
+
+    @Test
     public void test1_repeatedPhraseIsAppendedRatherThanDropped() {
         // User previously dictated "Тридцать восемь попугаев пошли купаться в море. Ни один не выплыл."
         String existing = "Тридцать восемь попугаев пошли купаться в море. Ни один не выплыл.";

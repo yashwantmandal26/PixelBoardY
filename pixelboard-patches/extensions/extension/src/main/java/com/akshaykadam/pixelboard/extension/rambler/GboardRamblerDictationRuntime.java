@@ -151,9 +151,9 @@ public final class GboardRamblerDictationRuntime {
                         textBefore = extracted[0];
                         selectedText = extracted[1];
                         textAfter = extracted[2];
-                    }
-
-                    if (textBefore.isEmpty() && textAfter.isEmpty()) {
+                    } else {
+                        // An empty snapshot still belongs to the stopped session. Avoid
+                        // reading a potentially different editor just because it is empty.
                         Object operator = invokeZeroArg(extension, "w");
                         if (operator == null) {
                             operator = invokeZeroArg(extension, "v");

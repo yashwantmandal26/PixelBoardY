@@ -5,6 +5,7 @@ import com.akshaykadam.pixelboard.patches.shared.Constants.GBOARD_18610_RELEASE
 import com.akshaykadam.pixelboard.patches.shared.Constants.GBOARD_1883_RELEASE
 import com.akshaykadam.pixelboard.patches.shared.BytecodePatchContext
 import com.akshaykadam.pixelboard.patches.shared.ExternalLabel
+import com.akshaykadam.pixelboard.patches.shared.MutableMethod
 import com.akshaykadam.pixelboard.patches.shared.addInstructions
 import com.akshaykadam.pixelboard.patches.shared.addInstructionsWithLabels
 import com.akshaykadam.pixelboard.patches.shared.bytecodePatch
@@ -60,6 +61,11 @@ internal val gboardClipboardSyncPatch = bytecodePatch(
 
     execute {
         installScreenshotClipboardObserver()
+        if (packageMetadata.versionName == GBOARD_1883_RELEASE) {
+            findMutableMethodOrNull(
+                GboardMethodTarget("Lfqx;", "f", listOf("Landroid/view/View;", "Lfqz;", "Lrbh;"), "V"),
+            )?.let(::keepImageSuggestionUntilPasteSucceeds)
+        }
         val method = clipboardOnStartInputViewTargets.firstNotNullOfOrNull { findMutableMethodOrNull(it) } ?: return@execute
         val implementation = method.implementation ?: return@execute
         val instructions = implementation.instructions
@@ -84,11 +90,46 @@ internal val gboardClipboardSyncPatch = bytecodePatch(
             "p4"
         }
 
-        method.addInstructions(
-            igetFIndex + 1,
-            RuntimeCallEmitter.invoke(call, handlerReg)
-        )
+        val syncIndex = if (packageMetadata.versionName == GBOARD_1883_RELEASE) {
+            // Let ClipboardExtension bind the current editor and its suggestion helper first.
+            instructions.indices.singleOrNull { instructions[it].opcode == Opcode.RETURN } ?: return@execute
+        } else {
+            igetFIndex + 1
+        }
+        method.addInstructions(syncIndex, RuntimeCallEmitter.invoke(call, handlerReg))
     }
+}
+
+internal fun keepImageSuggestionUntilPasteSucceeds(method: MutableMethod) {
+    val implementation = method.implementation ?: return
+    val instructions = implementation.instructions
+    if (implementation.registerCount != 11) return
+    val dismissals = instructions.indices.filter {
+        instructions[it].isMethodReference("Lfqx;->d(I)V")
+    }
+    val commit = instructions.indices.singleOrNull {
+        instructions[it].isMethodReference(
+            "Lftd;->i(Ljava/util/function/Function;Landroid/content/Context;" +
+                "Landroid/view/inputmethod/EditorInfo;Ljava/lang/String;Lj\$/time/Instant;Lqhw;)Z",
+        )
+    } ?: return
+    val returnIndex = instructions.indices.singleOrNull { instructions[it].opcode == Opcode.RETURN_VOID } ?: return
+    if (dismissals.size != 2 || dismissals.any { it >= commit } ||
+        instructions.getOrNull(commit + 1)?.isMethodReference("Lj\$/time/Instant;->toEpochMilli()J") != true
+    ) return
+
+    // Keep the chip and timestamp on rejection. A subsequent tap can use the ready editor.
+    method.addInstructionsWithLabels(
+        commit + 1,
+        """
+            move-result v2
+            if-eqz v2, :paste_rejected
+            const/4 v2, 0x1
+            invoke-virtual {p0, v2}, Lfqx;->d(I)V
+        """.trimIndent(),
+        ExternalLabel("paste_rejected", instructions[returnIndex]),
+    )
+    dismissals.asReversed().forEach(implementation::removeInstruction)
 }
 
 private data class ScreenshotObserverTargets(

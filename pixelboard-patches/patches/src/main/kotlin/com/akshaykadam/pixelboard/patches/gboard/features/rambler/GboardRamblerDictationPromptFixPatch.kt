@@ -17,8 +17,11 @@ import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeAbiCat
 import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeCallEmitter
 import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeCallId
 import com.akshaykadam.pixelboard.patches.shared.Constants.COMPATIBILITY_GBOARD
+import com.akshaykadam.pixelboard.patches.shared.Constants.GBOARD_1883_RELEASE
+import com.akshaykadam.pixelboard.patches.shared.ExternalLabel
 import com.akshaykadam.pixelboard.patches.shared.MutableMethod
 import com.akshaykadam.pixelboard.patches.shared.addInstructions
+import com.akshaykadam.pixelboard.patches.shared.addInstructionsWithLabels
 import com.akshaykadam.pixelboard.patches.shared.bytecodePatch
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
@@ -66,6 +69,9 @@ internal val gboardRamblerDictationPromptFixPatch = bytecodePatch(
 
     execute {
         ramblerOnVoiceTextTargets.firstNotNullOfOrNull { findMutableMethodOrNull(it) }?.let { method ->
+            if (packageMetadata.versionName == GBOARD_1883_RELEASE && guardFinalVoiceText1883(method)) {
+                return@let
+            }
             val implementation = method.implementation
             val instructions = implementation?.instructions
             val call = RuntimeCallId.RAMBLER_DICTATION_RUNTIME_FILTER_VOICE_TEXT
@@ -83,6 +89,31 @@ internal val gboardRamblerDictationPromptFixPatch = bytecodePatch(
 
         findSessionBundleBuilderMethod()?.applySessionBundlePreferencesHook()
     }
+}
+
+internal fun guardFinalVoiceText1883(method: MutableMethod): Boolean {
+    val instructions = method.implementation?.instructions ?: return false
+    val filterCall = RuntimeCallId.RAMBLER_DICTATION_RUNTIME_FILTER_VOICE_TEXT
+    if (instructions.any { it.isMethodReference(RuntimeAbiCatalog.abi(filterCall).reference) }) return true
+    val spanReady = instructions.indices.singleOrNull {
+        instructions[it].isMethodReference("Lfjq;->a(Labib;)Z")
+    } ?: return false
+    val editorLookup = instructions.indices.singleOrNull {
+        instructions[it].isMethodReference("Lfiu;->w()Lpfg;")
+    } ?: return false
+    val editorResult = instructions.getOrNull(editorLookup + 1) as? OneRegisterInstruction ?: return false
+    if (!editorResult.isOpcode("MOVE_RESULT_OBJECT") || spanReady >= editorLookup) return false
+    val finish = instructions.lastOrNull()?.takeIf { it.isOpcode("RETURN_VOID") } ?: return false
+
+    // A late final result can outlive its editor. The stock commit path dereferences it.
+    method.addInstructionsWithLabels(
+        editorLookup + 2,
+        "if-eqz v${editorResult.registerA}, :editor_closed",
+        ExternalLabel("editor_closed", finish),
+    )
+    // The stock callback has checked activation and validated the finalized span here.
+    method.addInstructions(spanReady, RuntimeCallEmitter.invoke(filterCall, "p0 .. p1"))
+    return true
 }
 
 private fun com.akshaykadam.pixelboard.patches.shared.BytecodePatchContext.findSessionBundleBuilderMethod(): MutableMethod? {

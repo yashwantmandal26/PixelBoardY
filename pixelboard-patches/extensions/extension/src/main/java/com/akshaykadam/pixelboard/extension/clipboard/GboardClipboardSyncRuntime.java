@@ -88,23 +88,26 @@ public final class GboardClipboardSyncRuntime {
     }
 
     private static void triggerScreenshotCheck(Object handler) {
-        // 1. Dispatch change through the ContentObserver (p) if initialized
         try {
             Field observerField = resolveContentObserverField(handler);
             if (observerField != null) {
                 Object observer = observerField.get(handler);
                 if (observer instanceof android.database.ContentObserver) {
+                    android.database.ContentObserver contentObserver = (android.database.ContentObserver) observer;
+                    if (GboardScreenshotClipboardRuntime.catchUpOnInputStart(contentObserver)) {
+                        return;
+                    }
                     try {
-                        ((android.database.ContentObserver) observer).dispatchChange(false, null);
+                        contentObserver.dispatchChange(false, null);
                     } catch (Throwable ignored) {
-                        ((android.database.ContentObserver) observer).dispatchChange(false);
+                        contentObserver.dispatchChange(false);
                     }
                 }
             }
         } catch (Throwable ignored) {
         }
 
-        // 2. Directly invoke r() (check screenshot) on handler if available
+        // Retain the legacy refresh for versions without the screenshot monitor.
         try {
             Method rMethod = resolveCheckScreenshotMethod(handler);
             if (rMethod != null) {

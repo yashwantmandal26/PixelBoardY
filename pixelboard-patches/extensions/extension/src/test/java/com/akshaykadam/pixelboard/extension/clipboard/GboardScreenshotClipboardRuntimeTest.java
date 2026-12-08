@@ -24,6 +24,14 @@ public class GboardScreenshotClipboardRuntimeTest {
     }
 
     @Test
+    public void recognizesSamsungCaptureWithoutDateTaken() {
+        assertTrue(isRecentScreenshot("DCIM/Screenshots/", "Screenshot_20261201_104000_One UI Home.jpg",
+                RECENTLY_ADDED, 0, NOW));
+        assertFalse(isRecentScreenshot("DCIM/Screenshots/", "Screenshot_20261201_103800_One UI Home.jpg",
+                RECENTLY_ADDED, 0, NOW));
+    }
+
+    @Test
     public void rejectsGalleryPhotosAndScreenshotDownloads() {
         assertFalse(isRecentScreenshot("Pictures/Screenshots/", "IMG_20261201.png", RECENTLY_ADDED, 0, NOW));
         assertFalse(isRecentScreenshot("Pictures/Screenshots Archive/", CAPTURE, RECENTLY_ADDED, 0, NOW));
