@@ -106,9 +106,15 @@ private fun BytecodePatchContext.installScreenshotClipboardObserver() {
         else -> ScreenshotObserverTargets("Lfok;", "Lfch;", "q", "n")
     }
     val stopReceiver = if (version == GBOARD_1883_RELEASE || version == GBOARD_18610_RELEASE) 5 else 4
-    val importScratch = if (stopReceiver == 5) "v2" else "v1"
     val observerField = "$handler->p:Landroid/database/ContentObserver;"
     val is1883 = version == GBOARD_1883_RELEASE
+    val importScratch = when (version) {
+        // v2 holds the native clipboard entity type in 18.8.3. The stock guard's
+        // v4 is dead on both paths and is overwritten when the timestamp is loaded.
+        GBOARD_1883_RELEASE -> "v4"
+        GBOARD_18610_RELEASE -> "v2"
+        else -> "v1"
+    }
     val contextField = "$handler->${if (is1883) "b" else "c"}:Landroid/content/Context;"
     val importUri = if (is1883) "v9" else "v4"
     val importName = if (is1883) "v1" else "p0"
