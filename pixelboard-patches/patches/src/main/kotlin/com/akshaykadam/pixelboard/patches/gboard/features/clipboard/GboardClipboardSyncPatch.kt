@@ -67,6 +67,9 @@ internal val gboardClipboardSyncPatch = bytecodePatch(
             findMutableMethodOrNull(
                 GboardMethodTarget("Lfqx;", "f", listOf("Landroid/view/View;", "Lfqz;", "Lrbh;"), "V"),
             )?.let(::keepImageSuggestionUntilPasteSucceeds)
+            findMutableMethodOrNull(
+                GboardMethodTarget("Lfdy;", "b", listOf("Ljava/lang/Object;"), "V"),
+            )?.let(::keepFreshScreenshotsInRecent)
         }
         val method = clipboardOnStartInputViewTargets.firstNotNullOfOrNull { findMutableMethodOrNull(it) } ?: return@execute
         val implementation = method.implementation ?: return@execute
@@ -100,6 +103,36 @@ internal val gboardClipboardSyncPatch = bytecodePatch(
         }
         method.addInstructions(syncIndex, RuntimeCallEmitter.invoke(call, handlerReg))
     }
+}
+
+internal fun keepFreshScreenshotsInRecent(method: MutableMethod) {
+    val implementation = method.implementation ?: return
+    if (implementation.registerCount != 15) return
+    val instructions = implementation.instructions
+    val screenshotHandler = instructions.indices.singleOrNull {
+        instructions[it].isFieldReference("Lfsk;->a:Lfsl;") &&
+            (instructions[it] as? TwoRegisterInstruction)?.registerA == 13
+    } ?: return
+    val listenerIndex = instructions.indices.firstOrNull { index ->
+        index > screenshotHandler && instructions[index].isMethodReference("Lfte;->c(Lfqz;)V")
+    } ?: return
+    val persistIndex = instructions.indices.singleOrNull {
+        instructions[it].isMethodReference("Lfsl;->j(Lfqz;)V")
+    } ?: return
+    val observerCheck = instructions.getOrNull(screenshotHandler + 2) as? BuilderOffsetInstruction ?: return
+    if (observerCheck.opcode != Opcode.IF_EQZ ||
+        !instructions[screenshotHandler + 1].isFieldReference("Lfsl;->p:Landroid/database/ContentObserver;") ||
+        screenshotHandler + 2 >= listenerIndex || listenerIndex >= persistIndex
+    ) return
+    val clearPinned = "Lfqz;->k(Z)V"
+    if (instructions.subList(screenshotHandler + 3, listenerIndex).any { it.isMethodReference(clearPinned) }) return
+
+    // This branch receives a fresh screenshot from the native observer. Clear the pin bit
+    // before sharing it with either clipboard UI listeners or the normal history writer.
+    method.addInstructions(screenshotHandler + 3, """
+        const/4 v0, 0x0
+        invoke-virtual {v14, v0}, $clearPinned
+    """.trimIndent())
 }
 
 internal fun keepImageSuggestionUntilPasteSucceeds(method: MutableMethod) {

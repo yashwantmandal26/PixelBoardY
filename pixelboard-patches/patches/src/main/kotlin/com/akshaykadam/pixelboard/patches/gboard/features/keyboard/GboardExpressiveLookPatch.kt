@@ -5,17 +5,20 @@ import com.akshaykadam.pixelboard.patches.gboard.shared.addHelperMethodIfMissing
 import com.akshaykadam.pixelboard.patches.gboard.shared.findMutableMethodOrNull
 import com.akshaykadam.pixelboard.patches.gboard.shared.gboardPatchesExtensionCarrierPatch
 import com.akshaykadam.pixelboard.patches.gboard.shared.isMethodReference
+import com.akshaykadam.pixelboard.patches.gboard.shared.isOpcode
 import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeAbiCatalog
 import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeCallEmitter
 import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeCallId
 import com.akshaykadam.pixelboard.patches.shared.BytecodePatchContext
 import com.akshaykadam.pixelboard.patches.shared.Constants.COMPATIBILITY_GBOARD
 import com.akshaykadam.pixelboard.patches.shared.MutableClass
+import com.akshaykadam.pixelboard.patches.shared.MutableMethod
 import com.akshaykadam.pixelboard.patches.shared.addInstructions
 import com.akshaykadam.pixelboard.patches.shared.bytecodePatch
 import com.android.tools.smali.dexlib2.AccessFlags
 
 private const val SOFT_KEY_VIEW = "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyView;"
+private const val SOFT_KEYBOARD_VIEW = "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyboardView;"
 private const val BASIC_POPUP_VIEW = "Lcom/google/android/libraries/inputmethod/popup/BasicPopupView;"
 
 private const val COMPANION_WIDGET_VIEW =
@@ -65,10 +68,22 @@ internal val gboardExpressiveLookPatch = bytecodePatch(
     dependsOn(gboardPatchesExtensionCarrierPatch)
 
     execute {
+        findMutableMethodOrNull(
+            GboardMethodTarget(SOFT_KEYBOARD_VIEW, "onLayout", listOf("Z", "I", "I", "I", "I"), "V"),
+        )?.let(::applyKeyboardStyleAfterLayout)
         hookTopRoundedKeyboardOutline()
         hookCompanionWidgetLayout()
         hookSoftKeyViewPressed()
         hookBasicPopupViewShow()
+    }
+}
+
+internal fun applyKeyboardStyleAfterLayout(method: MutableMethod) {
+    val call = RuntimeCallId.KEYBOARD_STYLE_RUNTIME_ON_LAYOUT
+    val instructions = method.implementation?.instructions ?: return
+    if (instructions.any { it.isMethodReference(RuntimeAbiCatalog.abi(call).reference) }) return
+    instructions.indices.filter { instructions[it].isOpcode("RETURN_VOID") }.asReversed().forEach { index ->
+        method.addInstructions(index, RuntimeCallEmitter.invoke(call, "p0 .. p0"))
     }
 }
 

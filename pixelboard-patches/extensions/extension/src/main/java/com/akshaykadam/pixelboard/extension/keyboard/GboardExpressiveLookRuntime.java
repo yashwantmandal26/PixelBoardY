@@ -28,6 +28,7 @@ import android.view.ViewTreeObserver;
 import android.widget.ImageView;
 
 import com.akshaykadam.pixelboard.extension.settings.GboardExpressiveLookSettings;
+import com.akshaykadam.pixelboard.extension.settings.GboardKeyboardStyleSettings;
 
 import java.lang.ref.WeakReference;
 import java.util.Collections;
@@ -109,6 +110,9 @@ public final class GboardExpressiveLookRuntime {
             try {
                 View holder = toolbarHolder.get();
                 View root = rootRef.get();
+                if (root != null && hasCustomStyle(root)) {
+                    return true;
+                }
                 if ((holder == null || !holder.isAttachedToWindow()) && root != null) {
                     holder = findViewByIdName(root, TOOLBAR_HOLDER_ID);
                     if (holder != null) {
@@ -185,7 +189,7 @@ public final class GboardExpressiveLookRuntime {
         @Override
         public boolean onPreDraw() {
             try {
-                if (widget.isShown()) {
+                if (widget.isShown() && !hasCustomStyle(widget)) {
                     // Gboard rebinds the same action slot as microphone, Done, or editor action.
                     styleSunburst(widget.findViewById(keyboardId), true);
                     styleSunburst(widget.findViewById(actionId), true);
@@ -218,6 +222,10 @@ public final class GboardExpressiveLookRuntime {
 
     public static void onKeyboardView(View view) {
         try {
+            if (view != null && hasCustomStyle(view)) {
+                view.post(() -> GboardKeyboardStyleRuntime.onKeyboardLayout(view));
+                return;
+            }
             if (view == null || !GboardExpressiveLookSettings.isEnabled(view.getContext())) {
                 return;
             }
@@ -230,6 +238,10 @@ public final class GboardExpressiveLookRuntime {
 
     public static void onCompanionWidget(View widget) {
         try {
+            if (widget != null && hasCustomStyle(widget)) {
+                GboardKeyboardStyleRuntime.onKeyboardLayout(widget);
+                return;
+            }
             if (widget == null || voiceToolbars.containsKey(widget)
                     || !GboardExpressiveLookSettings.isEnabled(widget.getContext())) {
                 return;
@@ -249,6 +261,11 @@ public final class GboardExpressiveLookRuntime {
         } catch (Throwable throwable) {
             Log.w(TAG, "[expressive] voice toolbar setup failed", throwable);
         }
+    }
+
+    private static boolean hasCustomStyle(View view) {
+        return GboardKeyboardStyleSettings.read(view.getContext())
+                != GboardKeyboardStyleSettings.Style.CURRENT;
     }
 
     /**

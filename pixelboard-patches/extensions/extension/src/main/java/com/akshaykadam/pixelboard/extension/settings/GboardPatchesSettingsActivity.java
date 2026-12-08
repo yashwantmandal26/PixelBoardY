@@ -3269,6 +3269,7 @@ public final class GboardPatchesSettingsActivity extends Activity
         }
         List<GboardPatchesSettingsContract.Row> preferenceRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
+        preferenceRows.add(GboardKeyboardStyleSettings.createRow(host));
         preferenceRows.add(new GboardPatchesSettingsContract.SelectorRow(
                 GboardSettingsText.get(context, R.string.gboard_patches_language_title),
                 GboardSettingsText.get(context, R.string.gboard_patches_language_summary),
