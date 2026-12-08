@@ -19,6 +19,8 @@ import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeCallEm
 import com.akshaykadam.pixelboard.patches.gboard.shared.runtimeabi.RuntimeCallId
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.BuilderOffsetInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -212,5 +214,46 @@ private fun BytecodePatchContext.installScreenshotClipboardObserver() {
             if-eqz $importScratch, :pixelboard_skip_screenshot
         """.trimIndent(),
         ExternalLabel("pixelboard_skip_screenshot", skipImport),
+    )
+    if (is1883) {
+        useOwnedScreenshotUri(importMethod)
+    }
+}
+
+internal fun useOwnedScreenshotUri(method: MutableMethod) {
+    val implementation = method.implementation ?: return
+    if (implementation.registerCount != 10) return
+    val instructions = implementation.instructions
+    val copyImage = "Lfsr;->b(Landroid/content/Context;Landroid/net/Uri;JLjava/lang/String;)Landroid/net/Uri;"
+    if (instructions.any { it.isMethodReference(copyImage) }) return
+    val mimeIndex = instructions.indices.singleOrNull {
+        instructions[it].isMethodReference("Lfsr;->g(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;")
+    } ?: return
+    val mimeResult = instructions.getOrNull(mimeIndex + 1) as? OneRegisterInstruction ?: return
+    val resume = instructions.getOrNull(mimeIndex + 2) ?: return
+    val setUri = instructions.singleOrNull {
+        it.isMethodReference("Lfqy;->g(Landroid/net/Uri;)V")
+    } as? FiveRegisterInstruction ?: return
+    if (mimeResult.opcode != Opcode.MOVE_RESULT_OBJECT || mimeResult.registerA != 6 ||
+        !resume.isFieldReference("Lfqz;->a:Lfqz;") || setUri.registerD != 9
+    ) return
+
+    // Use the same bounded, lossless FileProvider copy used by regular clipboard images.
+    // This importer runs on Gboard's worker. If the copy fails, keep the original MediaStore URI.
+    method.addInstructionsWithLabels(
+        mimeIndex + 2,
+        """
+            invoke-static {v6}, Lsld;->b(Ljava/lang/String;)Ljava/lang/String;
+            move-result-object v7
+            invoke-static {v7}, Landroid/text/TextUtils;->isEmpty(Ljava/lang/CharSequence;)Z
+            move-result v8
+            if-nez v8, :use_original_uri
+            iget-object v8, v0, Lfsl;->b:Landroid/content/Context;
+            invoke-static {v8, v9, v4, v5, v7}, $copyImage
+            move-result-object v7
+            if-eqz v7, :use_original_uri
+            move-object v9, v7
+        """.trimIndent(),
+        ExternalLabel("use_original_uri", resume),
     )
 }
